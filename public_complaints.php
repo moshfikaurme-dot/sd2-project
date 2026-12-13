@@ -12,16 +12,40 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['upvote_cid']) && isse
         $insVote = $conn->prepare("INSERT INTO complaint_upvotes (complaint_id, user_id) VALUES (?, ?)");
         $insVote->bind_param("si", $cid, $uid);
         if ($insVote->execute()) {
-            $conn->query("UPDATE complaints SET upvotes = upvotes + 1 WHERE complaint_id = '" . $conn->real_escape_string($cid) . "'");
+            $updVote = $conn->prepare("UPDATE complaints SET upvotes = upvotes + 1 WHERE complaint_id = ?");
+            $updVote->bind_param("s", $cid);
+            $updVote->execute();
         }
     }
-    header("Location: public_complaints.php");
+    header("Location: public_complaints.php" . (isset($_GET['scope']) ? "?scope=" . urlencode($_GET['scope']) : ""));
     exit();
 }
 
 $records = null;
 $userVotedList = [];
 $isAdminUser = (isset($_SESSION['role']) && $_SESSION['role'] === 'admin');
+$assignedInst = isset($_SESSION['assigned_institution']) ? trim($_SESSION['assigned_institution']) : null;
+$scope = $_GET['scope'] ?? 'all';
+
+// Fetch Top 3 Responsive Institutions Leaderboard
+$topInsts = [];
+$lbRes = $conn->query("
+    SELECT 
+        institution_name,
+        COUNT(*) AS total_cases,
+        SUM(CASE WHEN status = 'Resolved' THEN 1 ELSE 0 END) AS resolved_cases,
+        ROUND(AVG(rating), 1) AS avg_rating
+    FROM complaints
+    GROUP BY institution_name
+    HAVING resolved_cases > 0
+    ORDER BY resolved_cases DESC, avg_rating DESC
+    LIMIT 3
+");
+if ($lbRes) {
+    while ($lr = $lbRes->fetch_assoc()) {
+        $topInsts[] = $lr;
+    }
+}
 
 if (isset($_SESSION['user_id'])) {
     $uid = (int)$_SESSION['user_id'];
@@ -35,7 +59,14 @@ if (isset($_SESSION['user_id'])) {
     if ($sort === 'upvotes') $orderSql = "ORDER BY upvotes DESC, id DESC";
     elseif ($sort === 'oldest') $orderSql = "ORDER BY id ASC";
 
-    $records = $conn->query("SELECT * FROM complaints $orderSql");
+    if ($scope === 'mine' && !empty($assignedInst)) {
+        $stmt = $conn->prepare("SELECT * FROM complaints WHERE LOWER(TRIM(institution_name)) = LOWER(?) $orderSql");
+        $stmt->bind_param("s", $assignedInst);
+        $stmt->execute();
+        $records = $stmt->get_result();
+    } else {
+        $records = $conn->query("SELECT * FROM complaints $orderSql");
+    }
 }
 
 require_once __DIR__ . '/includes/header.php';
@@ -45,9 +76,54 @@ require_once __DIR__ . '/includes/header.php';
     <span class="badge bg-primary-subtle text-primary fw-semibold px-3 py-2 rounded-pill mb-2">Open Registry</span>
     <h2 class="fw-bolder display-6 text-dark mt-1">Public Complaints Board</h2>
     <p class="text-secondary mx-auto" style="max-width: 650px;">
-        View institutional grievance records, support community issues with upvotes, and monitor resolution progress.
+        View institutional grievance records, support community issues with upvotes, and monitor institutional responsiveness.
     </p>
+
+    <!-- Sub-Admin Scope Filter: All Institutions vs My Institution Only -->
+    <?php if ($isAdminUser && !empty($assignedInst)): ?>
+        <div class="d-flex justify-content-center mt-3">
+            <div class="btn-group shadow-sm" role="group">
+                <a href="public_complaints.php?scope=all<?= isset($_GET['sort']) ? '&sort=' . urlencode($_GET['sort']) : '' ?>" class="btn <?= $scope === 'all' ? 'btn-brand-primary' : 'btn-outline-secondary bg-white' ?> fw-semibold px-4">
+                    <i class="fa-solid fa-globe me-1"></i> All Institutions
+                </a>
+                <a href="public_complaints.php?scope=mine<?= isset($_GET['sort']) ? '&sort=' . urlencode($_GET['sort']) : '' ?>" class="btn <?= $scope === 'mine' ? 'btn-brand-primary' : 'btn-outline-secondary bg-white' ?> fw-semibold px-4">
+                    <i class="fa-solid fa-building-columns me-1"></i> My Institution Only (<?= htmlspecialchars($assignedInst) ?>)
+                </a>
+            </div>
+        </div>
+    <?php endif; ?>
 </div>
+
+<!-- Top Responsive Institutions Leaderboard -->
+<?php if (!empty($topInsts)): ?>
+<div class="mb-4">
+    <div class="d-flex align-items-center gap-2 mb-3">
+        <i class="fa-solid fa-trophy text-warning fs-5"></i>
+        <h5 class="fw-bold text-dark mb-0">Top Responsive Institutions</h5>
+    </div>
+    <div class="row g-3">
+        <?php foreach ($topInsts as $idx => $inst): ?>
+            <?php $ratePct = round(($inst['resolved_cases'] / max(1, $inst['total_cases'])) * 100); ?>
+            <div class="col-md-4">
+                <div class="card card-custom p-3 h-100 border-start border-4 <?= $idx === 0 ? 'border-warning' : 'border-success' ?>">
+                    <div class="d-flex justify-content-between align-items-start mb-2">
+                        <span class="badge <?= $idx === 0 ? 'bg-warning text-dark' : 'bg-success-subtle text-success' ?> fw-bold">#<?= $idx + 1 ?> Rank</span>
+                        <?php if (!empty($inst['avg_rating'])): ?>
+                            <span class="text-warning fw-bold small">★ <?= $inst['avg_rating'] ?> / 5.0</span>
+                        <?php else: ?>
+                            <span class="text-muted small">No ratings yet</span>
+                        <?php endif; ?>
+                    </div>
+                    <h6 class="fw-bold text-dark mb-1"><?= htmlspecialchars($inst['institution_name']) ?></h6>
+                    <div class="small text-muted">
+                        Resolved: <strong class="text-success"><?= $inst['resolved_cases'] ?></strong> / <?= $inst['total_cases'] ?> (<?= $ratePct ?>%)
+                    </div>
+                </div>
+            </div>
+        <?php endforeach; ?>
+    </div>
+</div>
+<?php endif; ?>
 
 <?php if (!isset($_SESSION['user_id'])): ?>
     <div class="row justify-content-center my-4">
@@ -79,7 +155,7 @@ require_once __DIR__ . '/includes/header.php';
                 </select>
             </div>
             <div class="col-md-4">
-                <select class="form-select" onchange="window.location.href='public_complaints.php?sort=' + this.value">
+                <select class="form-select" onchange="window.location.href='public_complaints.php?scope=<?= urlencode($scope) ?>&sort=' + this.value">
                     <option value="newest" <?= ($_GET['sort'] ?? '') === 'newest' ? 'selected' : '' ?>>Sort: Newest First</option>
                     <option value="upvotes" <?= ($_GET['sort'] ?? '') === 'upvotes' ? 'selected' : '' ?>>Sort: Most Supported (Upvotes)</option>
                     <option value="oldest" <?= ($_GET['sort'] ?? '') === 'oldest' ? 'selected' : '' ?>>Sort: Oldest First</option>
@@ -140,6 +216,10 @@ require_once __DIR__ . '/includes/header.php';
                                 <td class="text-muted small"><i class="fa-regular fa-calendar-days me-1"></i><?= date('d M, Y', strtotime($row['created_at'])) ?></td>
                             </tr>
                         <?php endwhile; ?>
+                    <?php else: ?>
+                        <tr>
+                            <td colspan="7" class="text-center py-4 text-muted">No complaints found in this view.</td>
+                        </tr>
                     <?php endif; ?>
                 </tbody>
             </table>
@@ -177,7 +257,7 @@ require_once __DIR__ . '/includes/header.php';
                     <?php if ($isAdminUser): ?>
                     <div class="mb-3 d-none" id="pubEvidenceBox">
                         <label class="text-muted small fw-semibold">Attached Evidence (Admin View Only)</label>
-                        <div id="pubEvidenceContent" class="mt-1"></div>
+                        <div id="pubEvidenceContent" class="mt-1 d-flex flex-wrap gap-2"></div>
                     </div>
                     <?php endif; ?>
                 </div>
@@ -187,6 +267,16 @@ require_once __DIR__ . '/includes/header.php';
 
     <script>
     const isAdminUser = <?= $isAdminUser ? 'true' : 'false' ?>;
+
+    function parsePubEvidence(evStr) {
+        if (!evStr || evStr.trim() === '') return [];
+        try {
+            const parsed = JSON.parse(evStr);
+            return Array.isArray(parsed) ? parsed : [evStr];
+        } catch (e) {
+            return [evStr];
+        }
+    }
 
     function filterPublicTable() {
         const search = document.getElementById('publicSearch').value.toLowerCase();
@@ -212,12 +302,15 @@ require_once __DIR__ . '/includes/header.php';
         if (isAdminUser) {
             const evBox = document.getElementById('pubEvidenceBox');
             const evContent = document.getElementById('pubEvidenceContent');
-            if (evBox && data.evidence && data.evidence.trim() !== '') {
+            const files = parsePubEvidence(data.evidence);
+            if (evBox && files.length > 0) {
                 evBox.classList.remove('d-none');
-                const safeUrl = 'view_evidence.php?file=' + encodeURIComponent(data.evidence);
-                evContent.innerHTML = data.evidence.toLowerCase().endsWith('.pdf')
-                    ? `<a href="${safeUrl}" target="_blank" class="btn btn-sm btn-outline-dark">View Attached PDF</a>`
-                    : `<a href="${safeUrl}" target="_blank"><img src="${safeUrl}" class="img-fluid rounded border" style="max-height: 240px;"></a>`;
+                evContent.innerHTML = files.map((f, idx) => {
+                    const safeUrl = 'view_evidence.php?file=' + encodeURIComponent(f);
+                    return f.toLowerCase().endsWith('.pdf')
+                        ? `<a href="${safeUrl}" target="_blank" class="btn btn-sm btn-outline-dark">View PDF #${idx+1}</a>`
+                        : `<a href="${safeUrl}" target="_blank"><img src="${safeUrl}" class="img-fluid rounded border" style="max-height: 200px;"></a>`;
+                }).join('');
             } else if (evBox) { evBox.classList.add('d-none'); }
         }
 
