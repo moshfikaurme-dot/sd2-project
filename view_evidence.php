@@ -23,8 +23,10 @@ $uid = (int)$_SESSION['user_id'];
 $isAuthorized = false;
 
 if ($role === 'admin') {
+    // Institution Admins and Super Admin can view evidence
     $isAuthorized = true;
 } else {
+    // Regular user can ONLY view evidence belonging to their own submitted complaint
     $searchPattern = '%' . $fileName;
     $chkStmt = $conn->prepare("SELECT id FROM complaints WHERE user_id = ? AND evidence LIKE ?");
     $chkStmt->bind_param("is", $uid, $searchPattern);

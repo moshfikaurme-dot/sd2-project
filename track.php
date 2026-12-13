@@ -33,22 +33,54 @@ require_once __DIR__ . '/includes/header.php';
         <?= $searchError ?>
 
         <?php if ($complaint): ?>
+            <?php
+                $badge = "badge-pending";
+                if ($complaint['status'] === 'In Progress') $badge = "badge-in-progress";
+                if ($complaint['status'] === 'Resolved') $badge = "badge-resolved";
+                if ($complaint['status'] === 'Rejected') $badge = "badge-rejected";
+
+                $p = $complaint['priority'] ?? 'Normal';
+                $pClass = $p === 'Urgent' ? 'prio-urgent' : ($p === 'High' ? 'prio-high' : 'prio-normal');
+
+                // পিসির আসল Wi-Fi / LAN IPv4 অ্যাড্রেস বের করা (Windows ipconfig সহ)
+                $serverHost = $_SERVER['HTTP_HOST'];
+                if (strpos($serverHost, 'localhost') !== false || strpos($serverHost, '127.0.0.1') !== false) {
+                    $detectedIp = null;
+
+                    // ১. Windows ipconfig আউটপুট থেকে 192.168.x.x বা 10.x.x.x IP খোঁজা
+                    $ipconfigOut = @shell_exec('ipconfig');
+                    if (!empty($ipconfigOut) && preg_match_all('/IPv4 Address[^\:]*:\s*([0-9\.]+)/i', $ipconfigOut, $matches)) {
+                        foreach ($matches[1] as $ip) {
+                            if ($ip !== '127.0.0.1' && strpos($ip, '169.254.') !== 0) {
+                                $detectedIp = trim($ip);
+                                break;
+                            }
+                        }
+                    }
+
+                    // ২. ব্যাকআপ হিসেবে gethostbyname চেক
+                    if (empty($detectedIp)) {
+                        $hIp = gethostbyname(gethostname());
+                        if (filter_var($hIp, FILTER_VALIDATE_IP) && $hIp !== '127.0.0.1') {
+                            $detectedIp = $hIp;
+                        }
+                    }
+
+                    if (!empty($detectedIp)) {
+                        $serverHost = $detectedIp;
+                    }
+                }
+
+                $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? "https" : "http";
+                $qrVerifyUrl = $protocol . "://" . $serverHost . $_SERVER['PHP_SELF'] . "?cid=" . urlencode($complaint['complaint_id']);
+            ?>
+
             <div class="card card-custom p-4 p-md-5 clickable-row border-primary border-opacity-25" data-bs-toggle="modal" data-bs-target="#trackDetailModal" title="Click to view full complaint details">
                 <div class="d-flex flex-wrap justify-content-between align-items-center border-bottom pb-3 mb-4 gap-2">
                     <div class="d-flex align-items-center gap-2">
                         <span class="badge bg-dark px-3 py-2 fs-6"><?= htmlspecialchars($complaint['complaint_id']) ?></span>
-                        <?php 
-                            $p = $complaint['priority'] ?? 'Normal';
-                            $pClass = $p === 'Urgent' ? 'prio-urgent' : ($p === 'High' ? 'prio-high' : 'prio-normal');
-                        ?>
                         <span class="badge <?= $pClass ?>"><?= htmlspecialchars($p) ?></span>
                     </div>
-                    <?php 
-                        $badge = "badge-pending";
-                        if ($complaint['status'] === 'In Progress') $badge = "badge-in-progress";
-                        if ($complaint['status'] === 'Resolved') $badge = "badge-resolved";
-                        if ($complaint['status'] === 'Rejected') $badge = "badge-rejected";
-                    ?>
                     <span class="status-badge <?= $badge ?>"><i class="fa-solid fa-circle fa-2xs"></i> <?= htmlspecialchars($complaint['status']) ?></span>
                 </div>
 
@@ -74,6 +106,16 @@ require_once __DIR__ . '/includes/header.php';
                     </div>
                 <?php endif; ?>
 
+                <!-- Digital QR Verification Block -->
+                <div class="d-flex align-items-center gap-3 p-3 mb-4 bg-light rounded border">
+                    <div id="receiptQrCode" class="p-1 bg-white border rounded"></div>
+                    <div class="small text-muted">
+                        <strong class="text-dark d-block mb-1"><i class="fa-solid fa-qrcode text-primary me-1"></i> Digital Verification QR</strong>
+                        Scan with any smartphone camera (on the same Wi-Fi) to verify live status:
+                        <div class="text-primary mt-1 font-monospace" style="font-size: 0.75rem; word-break: break-all;"><?= htmlspecialchars($qrVerifyUrl) ?></div>
+                    </div>
+                </div>
+
                 <div class="d-flex flex-wrap justify-content-between align-items-center pt-3 border-top gap-2">
                     <small class="text-muted">
                         <i class="fa-regular fa-clock me-1"></i> Submitted On: <?= date('F d, Y - h:i A', strtotime($complaint['created_at'])) ?>
@@ -89,6 +131,7 @@ require_once __DIR__ . '/includes/header.php';
                 </div>
             </div>
 
+            <!-- Full View Modal -->
             <div class="modal fade" id="trackDetailModal" tabindex="-1" aria-hidden="true">
                 <div class="modal-dialog modal-dialog-centered modal-lg">
                     <div class="modal-content border-0 shadow">
@@ -109,7 +152,7 @@ require_once __DIR__ . '/includes/header.php';
                                 </div>
                                 <div class="col-md-6">
                                     <label class="text-muted small fw-semibold">Category & Priority</label>
-                                    <div class="fw-bold text-dark"><?= htmlspecialchars($complaint['institution_type']) ?> • <span class="text-danger"><?= htmlspecialchars($complaint['priority'] ?? 'Normal') ?></span></div>
+                                    <div class="fw-bold text-dark"><?= htmlspecialchars($complaint['institution_type']) ?> • <span class="text-danger"><?= htmlspecialchars($p) ?></span></div>
                                 </div>
                                 <div class="col-md-6">
                                     <label class="text-muted small fw-semibold">Date Lodged</label>
@@ -138,9 +181,29 @@ require_once __DIR__ . '/includes/header.php';
                                 </div>
                             <?php endif; ?>
 
+                            <?php 
+                                $isOwnerOrAdmin = isset($_SESSION['user_id']) && (
+                                    ($_SESSION['role'] ?? '') === 'admin' || 
+                                    (int)$_SESSION['user_id'] === (int)$complaint['user_id']
+                                );
+                            ?>
+                            <?php if ($isOwnerOrAdmin && !empty($complaint['resolution_proof'])): ?>
+                                <div class="mb-3">
+                                    <label class="text-success small fw-bold"><i class="fa-solid fa-file-shield me-1"></i> Official Resolution Proof</label>
+                                    <div class="mt-1">
+                                        <?php $proofUrl = 'view_evidence.php?file=' . urlencode($complaint['resolution_proof']); ?>
+                                        <?php if (strtolower(pathinfo($complaint['resolution_proof'], PATHINFO_EXTENSION)) === 'pdf'): ?>
+                                            <a href="<?= $proofUrl ?>" target="_blank" class="btn btn-sm btn-outline-success"><i class="fa-solid fa-file-pdf me-1"></i> Open Official Resolution PDF</a>
+                                        <?php else: ?>
+                                            <a href="<?= $proofUrl ?>" target="_blank"><img src="<?= $proofUrl ?>" class="img-fluid rounded border border-success" style="max-height: 220px;"></a>
+                                        <?php endif; ?>
+                                    </div>
+                                </div>
+                            <?php endif; ?>
+
                             <?php if (isset($_SESSION['role']) && $_SESSION['role'] === 'admin' && !empty($complaint['evidence'])): ?>
                                 <div class="mb-3">
-                                    <label class="text-muted small fw-semibold">Attached Evidence (Admin Only View)</label>
+                                    <label class="text-muted small fw-semibold">Complainant Attached Evidence (Admin Only View)</label>
                                     <div class="mt-1">
                                         <?php $safeUrl = 'view_evidence.php?file=' . urlencode($complaint['evidence']); ?>
                                         <?php if (strtolower(pathinfo($complaint['evidence'], PATHINFO_EXTENSION)) === 'pdf'): ?>
@@ -159,6 +222,23 @@ require_once __DIR__ . '/includes/header.php';
                     </div>
                 </div>
             </div>
+
+            <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+            <script>
+            document.addEventListener("DOMContentLoaded", function() {
+                const qrContainer = document.getElementById("receiptQrCode");
+                if (qrContainer && typeof QRCode !== "undefined") {
+                    new QRCode(qrContainer, {
+                        text: <?= json_encode($qrVerifyUrl) ?>,
+                        width: 76,
+                        height: 76,
+                        colorDark : "#0f172a",
+                        colorLight : "#ffffff",
+                        correctLevel : QRCode.CorrectLevel.M
+                    });
+                }
+            });
+            </script>
         <?php endif; ?>
     </div>
 </div>
