@@ -3,15 +3,16 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-$host = "localhost";
-$user = "root";
-$pass = "";
-$dbname = "complaint_db";
+$db_host = "localhost";
+$db_user = "root";
+$db_pass = "";
+$db_name = "complaint_db";
 
-$conn = new mysqli($host, $user, $pass, $dbname);
+$conn = new mysqli($db_host, $db_user, $db_pass, $db_name);
 
 if ($conn->connect_error) {
-    die("Database Connection Failed: " . $conn->connect_error);
+    die("Database Connection Error: " . $conn->connect_error);
 }
+
 $conn->set_charset("utf8mb4");
 ?>

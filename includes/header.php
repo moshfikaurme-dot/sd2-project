@@ -9,11 +9,13 @@ if (isset($_SESSION['user_id'])) {
     $roleNotif = $_SESSION['role'] ?? 'user';
     $instNotif = isset($_SESSION['assigned_institution']) ? trim($_SESSION['assigned_institution']) : null;
 
+    // Mark single notification as read when clicked
     if (isset($_GET['notif_id'])) {
         $nid = (int)$_GET['notif_id'];
         $conn->query("UPDATE notifications SET is_read = 1 WHERE id = $nid");
     }
 
+    // Mark all notifications as read
     if (isset($_GET['read_notifs'])) {
         if ($roleNotif === 'admin' && !empty($instNotif)) {
             $stmtR = $conn->prepare("UPDATE notifications SET is_read = 1 WHERE is_admin_notif = 1 AND TRIM(target_institution) = ?");
@@ -27,6 +29,7 @@ if (isset($_SESSION['user_id'])) {
     $nCheck = $conn->query("SHOW TABLES LIKE 'notifications'");
     if ($nCheck && $nCheck->num_rows > 0) {
         if ($roleNotif === 'admin') {
+            // ONLY Institution-Specific Admin receives Urgent Alerts (Super Admin receives none)
             if (!empty($instNotif)) {
                 $stmtC = $conn->prepare("SELECT COUNT(*) as c FROM notifications WHERE is_admin_notif = 1 AND TRIM(target_institution) = ? AND is_read = 0");
                 $stmtC->bind_param("s", $instNotif);
@@ -42,6 +45,7 @@ if (isset($_SESSION['user_id'])) {
                 }
             }
         } else {
+            // Regular User Status Notifications
             $unreadCount = $conn->query("SELECT COUNT(*) as c FROM notifications WHERE user_id = $uidNotif AND is_admin_notif = 0 AND is_read = 0")->fetch_assoc()['c'];
             $nRes = $conn->query("SELECT * FROM notifications WHERE user_id = $uidNotif AND is_admin_notif = 0 ORDER BY id DESC LIMIT 7");
             if ($nRes) {
@@ -142,6 +146,7 @@ if (isset($_SESSION['user_id'])) {
                         <li class="nav-item"><a class="nav-link text-info fw-bold" href="dashboard.php"><i class="fa-solid fa-user-check me-1"></i> My Dashboard</a></li>
                     <?php endif; ?>
 
+                    <!-- Show Notification Bell ONLY for Regular Users or Institution-Specific Admins (Hidden for Super Admin) -->
                     <?php if ($_SESSION['role'] === 'user' || !empty($_SESSION['assigned_institution'])): ?>
                     <li class="nav-item dropdown">
                         <a class="nav-link position-relative px-2" href="#" role="button" data-bs-toggle="dropdown" aria-expanded="false">
@@ -164,6 +169,7 @@ if (isset($_SESSION['user_id'])) {
                             <?php if (count($notifList) > 0): ?>
                                 <?php foreach ($notifList as $nf): ?>
                                     <?php 
+                                        // Clicking notification opens the exact complaint directly
                                         $targetLink = ($_SESSION['role'] === 'admin') 
                                             ? "admin.php?open_cid=" . urlencode($nf['complaint_id']) . "&notif_id=" . (int)$nf['id']
                                             : "track.php?cid=" . urlencode($nf['complaint_id']) . "&notif_id=" . (int)$nf['id'];
